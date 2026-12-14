@@ -1,0 +1,31 @@
+# build artifacts
+build/
+*.so
+*.o
+*.mod
+*.pyc
+__pycache__/
+*module.c
+*-f2pywrappers.f
+
+# solver outputs
+results/
+
+# reference papers (local copies, not distributed)
+papers/
+
+# kept out of the repository: the study scripts behind the plan's
+# measurements, and the white paper with its figures and build script
+studies/
+docs/resampling_and_preconditioning.md
+docs/resampling_and_preconditioning.pdf
+docs/figures/
+docs/make_pdf.sh
+
+# local tool settings
+.claude/
+
+# editor/OS debris
+*.un~
+*.swp
+.DS_Store
