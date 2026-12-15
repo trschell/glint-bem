@@ -24,6 +24,17 @@
   body-of-revolution proposal below).
 * First version is PEC. A Leontovich surface-impedance term can follow;
   no conductor-interior model is planned.
+* A second solver in the same package, for printed boards (ruled
+  2026-12-15): metal in a stack of dielectric layers that runs on
+  sideways without end, with the stack in the kernel and the unknowns
+  on the metal only; currents flat on the layers, and vertical in the
+  vias ("2.5D", the kind Momentum and Sonnet are). It is an exception
+  to the rule above and was taken as one. It shares the meshes, the
+  basis functions with their junctions, the integration, the ports and
+  the solvers; it does not use the MLFMM, whose expansion is for the
+  free-space kernel and whose boxes are a quarter wavelength, where a
+  board is a wavelength or less across. Its steps are listed under
+  prototype 21.
 
 ## Scaling approach (ruled 2026-12-10)
 
@@ -3594,6 +3605,264 @@ how to use it.
   Accelerate `threads.blas` still does nothing.
 * A package: glint is still used from its `src` folder by way of
   `PYTHONPATH`.
+
+### 21. A layered medium: the kernel
+
+Added 2026-12-15. Asked: whether glint could become a solver for
+multi-layer printed boards, and then to start. This is the first of
+the steps: the kernel by itself, with no solver round it.
+
+* **Build:** the two Green's functions a flat current needs in a
+  stack of dielectric layers, from a description of the stack.
+* **Measure:** them against every case that has an exact answer.
+* **Depends on:** nothing in glint; NumPy and SciPy.
+
+**The steps of the board solver,** of which this is the first:
+
+1. The kernel of the stack, alone (this prototype).
+2. One metal layer on a slab over a ground plane, solved dense:
+   `dense.assemble` given a kernel. Against a microstrip line's
+   impedance and a patch in openEMS.
+3. Loss: a surface impedance on the metal, and the dielectric's loss
+   with a model in frequency.
+4. Ports against a plane, with their own discontinuity removed;
+   S-parameters, Touchstone files, a fitted sweep.
+5. Several metal layers.
+6. Vias: vertical currents, joined to the sheets by junction functions.
+   Three more kernels.
+7. Low frequency: a sweep from near DC.
+8. A fast solver that works from matrix entries (an H-matrix), which a
+   layered kernel does not hinder.
+9. Layouts read from files.
+
+**What is built** (`src/layered.py`).
+
+* **A stack** (`Stack`): layers from the bottom up, each a permittivity,
+  a thickness and a loss tangent, ending below and above in a ground
+  plane or in a half-space.
+* **The two kernels** (`Kernel`) at one frequency: `G_A` for the vector
+  potential and `K_Phi` for the scalar one. With them the EFIE keeps
+  the shape it has in `dense.py`, `G` giving way to `G_A` in its first
+  term and to `K_Phi` in its second. They depend on the horizontal
+  distance and on the two heights, which may be in any two layers.
+* **How.** A plane wave sees the stack as a transmission line along
+  `z`, one for each polarisation, and the transforms of the kernels
+  are voltages on those lines; a kernel is the Sommerfeld integral of
+  its transform. Before integrating, the source and its nearest images
+  (nine by default) are taken out of the transform and added back in
+  closed form: they are what the transform tends to for large
+  wavenumbers, found by doing the transmission-line arithmetic on
+  series of exponentials. What is left is smooth where the kernel is
+  singular. The integral runs along half an ellipse above the real
+  axis past every pole and branch point, and then along the axis in
+  panels whose partial sums are extrapolated.
+* **On an interface,** where the metal of a board is, the term at
+  `R = rho` gets a wavenumber of its own for each kernel (the mean of
+  the two permittivities for `G_A`, twice their product over their sum
+  for `K_Phi`), which removes the next power of the transform as well
+  and with it the term in `rho` to the first power: what is left then
+  has no cusp at `rho = 0`.
+* **A table** (`Kernel.table`): what is left, against `rho`, for one
+  pair of heights, as a spline refined until it interpolates to a
+  tolerance; and beside it the terms taken out, for a solver to
+  integrate over a triangle in closed form as `potint` does `1 / R`.
+  With metal at a few heights, a board needs a table for each pair of
+  them at each frequency and nothing else.
+
+#### Result (2026-12-15)
+
+Differences are in units of the free-space kernel's size at the same
+distance, `1 / (4 pi R)`.
+
+* **The transforms** are the textbook ones for a slab on a ground
+  plane to 9.8e-15, and for 300 stacks drawn at random they are the
+  voltages found by solving every region's two waves at once, to
+  9.9e-11.
+* **Stacks with an exact answer.** Air cut into slices gives the
+  free-space kernel to 3.3e-14, and to 3.0e-10 with nothing taken out,
+  which is the integration by itself. A ground plane gives the source
+  less its image to 1.3e-10. Two ground planes give the sum over the
+  plates' modes to 5.3e-13, with a mode on the real axis or off it.
+  Two half-spaces give the closed form `G_A` has on their interface to
+  4.1e-10. A slab at a frequency low enough to be static gives the
+  electrostatic image series to 2.6e-12.
+* **Four layers with loss:** the integral done a second way, along the
+  real axis in 4 400 panels with nothing taken out, agrees to 6.4e-9.
+  The answer does not depend on how many terms are taken out (1, 3, 9
+  or 25: 8.4e-9), nor on which height is the source's (4.2e-9), and is
+  the same a nanometre either side of an interface (2.5e-7).
+* **The surface wave.** On a slab without loss, far out, the scalar
+  kernel is the wave of the slab's pole: to 0.19 % at 80 wavelengths,
+  with the rest falling as `rho^-2` (to 2.2 % between 40 and 80
+  wavelengths).
+* **On an interface** the transform of what is left falls as
+  `krho^-5` (0.0309 to 0.0314 a doubling, 2^-5 being 0.03125).
+* **Tables at 10 GHz out to 100 mm** for a microstrip board, a
+  four-layer board and a stripline: 431 to 541 points, 1.6 to 2.7 s
+  each, the spline within 1.1e-7 of the largest value; at 1 GHz, 85 to
+  135 points and 0.3 to 0.7 s. One integral takes 1 to 11 ms. No
+  integral in any check failed to converge.
+* **A fault found on the way:** a source exactly on a ground plane,
+  where every image cancels the one before, sent the search for the
+  nearest images looking ever farther. Both kernels are zero there and
+  are now returned as that; the search is also bounded by the work it
+  does.
+* **The validator** (`validate_layered.py`, 26 checks, 20 s) passes
+  with the system's NumPy 2.3.5 and SciPy 1.16.3 and with `pip`'s
+  2.5.5 and 1.18.1, to the same figures. The whole baseline in the
+  development environment: 32 passed, none skipped, none failed.
+* **Eight faults planted** in a copy of the module, one at a time, all
+  fail it, in 3 to 18 of its checks: a sign in a transform, the TM
+  line's impedance without its permittivity, a factor dropped where a
+  wave crosses a layer, the path taken below the axis, the tail without
+  its extrapolation and the tail cut short, the sign of the static
+  reflection, and one kernel's interface wavenumber given to the
+  other. The last two leave every value of the kernels right and are
+  caught by what is left after the extraction: its transform no longer
+  falls as it should and its table does not stop refining. With a
+  wrong kernel the validator took over five minutes, the tables
+  refining to their limit, so it now holds them to 1 500 points.
+
+**Not done.**
+
+* Vertical currents. A via needs three more kernels (the vertical
+  parts of the vector potential, and a correction to the scalar one).
+* Nothing is solved with these kernels yet, so nothing here has been
+  compared with openEMS or a measurement; that starts with step 2.
+* The permittivity is the one given: there is no model of it against
+  frequency, no anisotropy, and no magnetic material.
+* Speed. The integrals are done one distance at a time in Python. A
+  board of four metal layers has ten pairs of heights, which at 10 GHz
+  is 15 to 30 s a frequency.
+* Far from the source between two ground planes the kernel falls by
+  many orders, and what is computed there is right against
+  `1 / (4 pi R)` and not against the kernel itself.
+* Whether nine terms are enough for a layer much thinner than a mesh
+  cell is for step 2 to show.
+
+### 22. Flat metal on a slab, solved dense
+
+Added 2026-12-15. The second step of the board solver.
+
+* **Build:** the EFIE matrix of flat metal in a stack, dense, with
+  glint's own integration.
+* **Measure:** it against free space and against image theory; a
+  microstrip line against its formulas; a patch against openEMS.
+* **Depends on:** 21 (the kernels), 1 (the integration and its rules),
+  16 (junctions come with the basis), the ports of `excitation`.
+
+**What is built** (`src/board.py`; `dense.py` is not touched, the new
+module calls into it).
+
+* **`board.assemble(rwg, kernel)`**: the matrix for metal at one or at
+  several heights of the stack. A kernel of the stack is a few terms
+  (the source and its nearest images) and a smooth rest in a table.
+  For *near* pairs of triangles each term is integrated as `dense`
+  integrates the free-space kernel: the odd powers of `R` over the
+  source triangle in closed form, by `potint`, with the observation
+  point lifted off the triangle's plane by an image's path length. The
+  outer rule is the pair's own (against itself, across an edge, at a
+  vertex, apart) for the images too. The smooth rest is integrated by
+  the inner rule. *Far* pairs get the product rule on a spline of the
+  whole kernels (`Table.whole`, added to `layered.py`).
+* **`board.potential`**: the scalar potential of a solution on every
+  triangle, which over a ground plane is the metal's voltage.
+* A triangle that is not horizontal is refused, and so is metal on a
+  ground plane.
+
+#### Result (2026-12-15)
+
+* **Air throughout:** the matrix is `dense.assemble`'s, to 2.5e-12 of
+  its largest entry.
+* **A ground plane under air:** the matrix is the plate's less its
+  coupling to its mirror image, both from `dense.assemble` in free
+  space: to 3.0e-10 with the plate three cells up and 1.2e-7 at half a
+  cell. At a seventeenth of a cell the free-space matrix is the one
+  that gives way, its two plates being pairs that do not touch: as its
+  rule for them goes from degree 8 to 12, 16 and 20 it comes to within
+  2.7e-4, 1.1e-5, 3.9e-7 and 1.1e-7 of this module's, which moves by
+  4.2e-8 when its own rules are raised.
+* **Metal at two heights** half a cell apart, one plate partly over the
+  other: 5.6e-8 with both modules' rule for pairs apart at degree 20,
+  and 1.8e-5 with this one's at its degree 8. Triangles of two sheets
+  never touch, however close the sheets.
+* **A slab with loss:** the mean of `K_Phi` over pairs of triangles is
+  the product rule on the Sommerfeld integrals to 8.5e-8 for far pairs,
+  and on the kernel's table by a rule of degree 20 to 6.8e-8 for near
+  ones that do not touch. The matrix is symmetric to 5.5e-8.
+* **A microstrip line,** 0.97 mm wide on 0.5 mm of permittivity 4.3 at
+  2 GHz, 120 mm long, open at both ends, a gap at its middle. The
+  current through each cross-section and the potential on the
+  triangles fit a standing wave to a few parts in 10 000, which gives
+  the wave's number and impedance without the port or the ends coming
+  into it. Against Hammerstad and Jensen's formulas (3.267 and
+  50.11 ohm; `studies/board/microstrip_line.py`):
+
+  | cells across | unknowns | effective permittivity | impedance | assembly |
+  |---|---|---|---|---|
+  | 2 | 598 | 3.290 (+0.71 %) | 52.69 ohm (+5.1 %) | 11 s |
+  | 4 | 1 316 | 3.271 (+0.13 %) | 51.38 ohm (+2.5 %) | 29 s |
+  | 8 | 2 752 | 3.270 (+0.09 %) | 50.69 ohm (+1.2 %) | 84 s |
+
+  The impedance comes down on the formula as an error of first order,
+  which is what cells of one size across a strip give, the charge
+  rising without bound at its edges: extrapolated from the last two,
+  50.00 ohm (-0.2 %). The open end adds 0.30 to 0.34 of the slab's
+  thickness to the line.
+* **A patch against openEMS** (`studies/board/patch.py` and
+  `openems_patch.py`): 30 by 38 mm on 1.5 mm of permittivity 4.3 with
+  loss, over a ground plane, a line 4 mm wide to the middle of an edge,
+  a port in the line. openEMS's substrate and ground run into its
+  absorbing walls. Its answer was taken on two meshes (1 and 0.5 mm)
+  and with three lengths of port. Between 1.5 and 3.5 GHz the
+  impedance at the port has two series resonances (near 1.64 and
+  2.50 GHz) and two parallel ones (near 2.15 and 3.1 GHz).
+  * With openEMS's port taken to no length by a straight line through
+    its 0.25 and 1 mm runs, the series resonances are at 1.6435 and
+    2.4949 GHz (1.6453 and 2.4963 on its coarser mesh). glint with a
+    gap of no length: 1.6456 and 2.5028 GHz (cells of 1 mm; 2.5069 with
+    cells 2 mm along the line). 0.1 % and 0.3 %.
+  * The parallel resonances depend on what the port is, in both
+    programs: openEMS's upper one is at 3.114, 3.136 and 3.157 GHz for
+    ports 0.25, 1 and 2 mm long. glint's gap of no length puts it at
+    3.06 GHz, and refining the mesh across the strip moves it down,
+    not toward anything: such a gap has a capacitance across it that
+    is the mesh's.
+  * With the same port in both, 2 mm long, the metal running on
+    through it and a field impressed over it (which is what openEMS's
+    lumped port is: a resistive sheet), and cells of 1 mm: the parallel
+    resonances are at 2.168 and 3.161 GHz against openEMS's 2.156 and
+    3.157 (3.173 on its finer mesh): 0.6 % and 0.1 to 0.4 %. With
+    glint's cells 2 mm along the line, so that the port is one cell
+    long, the upper one is 1.2 % low.
+  * A port without metal, one unknown for a uniform current across it,
+    is a different structure (the line is 2 mm shorter) and moves the
+    resonances by 1 to 2 %.
+* **The validator** (`validate_board.py`, 15 checks, about a minute)
+  passes with the system's NumPy and SciPy and with `pip`'s, to the
+  same figures; the whole baseline in the development environment is
+  33 passed, none skipped, none failed. Six faults planted in a copy of `board.py` all fail it, in 1 to 11
+  checks. One did not at first: the terms integrated in closed form
+  given the real parts of their wavenumbers only, which nothing
+  noticed because no check had loss in a near pair. The check on near
+  pairs of the slab was added for it.
+
+**Not done.**
+
+* Ports. The gap of no length is not to be trusted where the impedance
+  is high, and a port of some length has to be the same thing in two
+  programs before their answers can be compared to better than a
+  percent. The port of the study is not in `excitation`; ports, their
+  reference planes and the removal of their own effect are step 4.
+* Sheets closer than a cell (two layers of a board across a thin
+  prepreg): their triangles get the rule for pairs apart, good to
+  1.8e-5 at half a cell at its degree 8, and worse closer. For step 5.
+* Speed: 84 s for 2 752 unknowns, in NumPy on one thread, and a table
+  of Sommerfeld integrals for every frequency.
+* Loss in the metal, an incident plane wave (the field of the stack
+  without the metal), far fields.
+* The cells across a strip are of one size; cells that narrow toward
+  its edges would bring the impedance in faster.
 
 ## Deferred
 
