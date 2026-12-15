@@ -35,20 +35,40 @@ With any other BLAS (MKL, Accelerate) :func:`blas` does nothing, and the
 environment variables ``OPENBLAS_NUM_THREADS`` / ``MKL_NUM_THREADS``, set
 before NumPy is imported, are the fallback.
 
+There can be more than one OpenBLAS in a process, and its functions go
+by more than one name. NumPy and SciPy as ``pip`` installs them each
+bring a library of their own, whose functions are called
+``scipy_openblas_...``; a distribution's packages share the system's,
+with the plain names. Every one that is loaded is set and put back:
+the preconditioner's factorisations go through SciPy's and the dense
+products through NumPy's.
+
 The setting is global to the process: use it around a section, not from
 inside worker threads.
 """
 import contextlib
 import ctypes
+import sys
 
-_LIB = []            # [(setter, getter)] once looked for; [None] if absent
+_LIB = []            # [[(setter, getter), ...], what was imported then]
+_NAMES = [(pre + 'openblas_set_num_threads' + suf,
+           pre + 'openblas_get_num_threads' + suf)
+          for pre in ('', 'scipy_') for suf in ('', '64_')]
+
+
+def _imported():
+    """Which of the packages that bring a BLAS have been imported."""
+    return tuple(name in sys.modules for name in ('numpy', 'scipy.linalg'))
 
 
 def _openblas():
-    """The loaded OpenBLAS's thread setter and getter, or None."""
-    if _LIB:
+    """The thread setter and getter of every OpenBLAS that is loaded: a
+    list, empty if there is none. Looked for again when NumPy or SciPy's
+    linear algebra has been imported since, which may have loaded
+    another."""
+    if _LIB and _LIB[1] == _imported():
         return _LIB[0]
-    found = None
+    found, known = [], set()
     try:
         seen = set()
         with open('/proc/self/maps') as maps:
@@ -61,26 +81,27 @@ def _openblas():
                 lib = ctypes.CDLL(path)
             except OSError:
                 continue
-            for suffix in ('', '64_'):
-                setter = getattr(lib, 'openblas_set_num_threads' + suffix,
-                                 None)
-                getter = getattr(lib, 'openblas_get_num_threads' + suffix,
-                                 None)
-                if setter is not None and getter is not None:
-                    found = (setter, getter)
-                    break
-            if found:
+            for set_name, get_name in _NAMES:
+                setter = getattr(lib, set_name, None)
+                getter = getattr(lib, get_name, None)
+                if setter is None or getter is None:
+                    continue
+                where = ctypes.cast(setter, ctypes.c_void_p).value
+                if where not in known:         # one library under two paths
+                    known.add(where)
+                    found.append((setter, getter))
                 break
     except Exception:
-        found = None
-    _LIB.append(found)
+        found = []
+    _LIB[:] = [found, _imported()]
     return found
 
 
 def get():
-    """BLAS threads now in force, or None if the BLAS cannot be asked."""
-    lib = _openblas()
-    return None if lib is None else int(lib[1]())
+    """BLAS threads now in force (the most any loaded OpenBLAS has), or
+    None if the BLAS cannot be asked."""
+    libs = _openblas()
+    return max(int(getter()) for _, getter in libs) if libs else None
 
 
 @contextlib.contextmanager
@@ -88,13 +109,15 @@ def blas(nthreads):
     """Run a block with ``nthreads`` BLAS threads, then restore the count
     that was in force. Yields the count set, or None if nothing could be
     set."""
-    lib = _openblas()
-    if lib is None:
+    libs = _openblas()
+    if not libs:
         yield None
         return
-    before = int(lib[1]())
-    lib[0](int(nthreads))
+    before = [int(getter()) for _, getter in libs]
+    for setter, _ in libs:
+        setter(int(nthreads))
     try:
         yield int(nthreads)
     finally:
-        lib[0](before)
+        for (setter, _), was in zip(libs, before):
+            setter(was)

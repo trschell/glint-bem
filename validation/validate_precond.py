@@ -10,8 +10,13 @@ The body is the half cylinder two wavelengths across at 10 GHz, lambda/10
 Gates
 -----
 1. ``threads.blas`` sets the BLAS thread count for a block and puts back
-   what was there (checked where the BLAS is an OpenBLAS that can be
-   asked; reported, not failed, where it is not).
+   what was there, in EVERY OpenBLAS the process has loaded and under
+   whichever name its functions go by: NumPy and SciPy from ``pip``
+   bring one each, named ``scipy_openblas_...``, and one that is missed
+   leaves the kernels' preconditioner thirty times slower. The loaded
+   libraries are found here by the validator's own reading of the
+   process's map. Where no OpenBLAS is loaded at all, thread control is
+   reported as not checked, not failed.
 2. Right-preconditioned GMRES on a small dense system: with the exact
    inverse it converges in one iteration to the solution; with a rough
    one it returns the solution of the ORIGINAL system and its recurrence
@@ -76,16 +81,44 @@ def rel(a, b):
 
 
 # ---- 1: thread control -------------------------------------------------------
+def loaded_openblas():
+    """A getter of the thread count for every OpenBLAS in this process,
+    found without ``threads``: ``[(file name, getter)]``."""
+    import ctypes
+    import scipy.linalg                 # noqa: F401  (loads SciPy's)
+    paths = sorted({tok for line in open('/proc/self/maps')
+                    for tok in line.split()
+                    if '.so' in tok and 'openblas' in tok.lower()})
+    out = []
+    for path in paths:
+        lib = ctypes.CDLL(path)
+        for name in ('openblas_get_num_threads',
+                     'openblas_get_num_threads64_',
+                     'scipy_openblas_get_num_threads',
+                     'scipy_openblas_get_num_threads64_'):
+            if hasattr(lib, name):
+                out.append((path.rsplit('/', 1)[-1], getattr(lib, name)))
+                break
+    return out
+
+
+theirs = loaded_openblas()
 before = threads.get()
-if before is None:
-    print('   (the BLAS is not an OpenBLAS that can be asked: thread '
-          'control is not checked)')
+if not theirs:
+    print('   (no OpenBLAS is loaded: thread control is not checked)')
 else:
+    check('threads finds the OpenBLAS that is loaded',
+          before is not None, ', '.join(name for name, _ in theirs))
+    was = [int(g()) for _, g in theirs]
     with threads.blas(1) as inside:
         during = threads.get()
+        each = [int(g()) for _, g in theirs]
     check('threads.blas(1): one thread inside, restored after',
           inside == 1 and during == 1 and threads.get() == before,
-          '%d before and after' % before)
+          '%s before and after' % before)
+    check('in every OpenBLAS that is loaded',
+          each == [1] * len(theirs) and [int(g()) for _, g in theirs] == was,
+          '%d of them: %s inside, %s after' % (len(theirs), each, was))
 
 # ---- 2: preconditioned GMRES on a dense system -------------------------------
 n = 120
