@@ -3514,6 +3514,87 @@ Not done:
 * The numbers are not compressed.
 * Ports and incident waves are not drawn.
 
+### 20. The README, and a first installation
+
+Added 2026-12-14. Asked after prototype 19: the README written again
+for someone new to glint, short, with pictures, how to install it and
+how to use it.
+
+* **Build:** the README, and its pictures from runs of glint.
+* **Measure:** the README followed to the letter in an environment
+  that has never had glint in it.
+* **Depends on:** everything a user touches.
+
+**What is built.**
+
+* **The README:** what glint is in a paragraph, installation, a quick
+  start that prints a number to compare, and a manual in five steps
+  (mesh, equation, source, solve, results). No account of the project's
+  state and none of how it was developed; those stay here.
+* **Seven pictures** (`docs/images/`), each from a run:
+  the working example with a slot every wavelength, 8 wavelengths
+  across (84 slots, 100 246 unknowns); the quick start's sphere against
+  the Mie series; an STL file of the NASA almond, the mesh made on it
+  and its current at 6 GHz; the patch coupon's charge and its match
+  against openEMS. The rendered ones have no background, so that they
+  sit on a light page and on a dark one. The scripts that make them
+  are `studies/readme_figures/` (`make.sh` runs them all).
+
+#### Result (2026-12-14)
+
+* **The top picture's run:** 1.4 s to mesh, 12.4 s to set up and 11.9 s
+  to solve (42 iterations), 1.83 GB, with the kernels on six cores and
+  no device; 27.7 s with the device, which is no faster at this size.
+* **The almond:** 3 744 facets read, 4 336 triangles at a tenth of a
+  wavelength in 0.6 to 0.8 s (worst shape 0.63, no vertex off the given
+  surface by VTK's measure), 6 504 unknowns, 20 iterations; 2.2 to 3.0 s
+  from file to current. The tip comes out 0.5 mm short, a tenth of the
+  mesh edge: it is a point and not the end of a sharp edge, so nothing
+  holds a vertex on it.
+* **The quick start** prints a backscatter of 0.5920 m2 against the
+  series' 0.5941 (0.015 dB), and is within 0.08 dB of the series at
+  every angle, with 1 080 unknowns.
+* **A first installation.** A fresh clone, a new virtual environment
+  with `pip install numpy scipy` and nothing else (NumPy 2.5.5, SciPy
+  1.18.1, Python 3.14.4; the development environment has the system's
+  NumPy 2.3.5 and SciPy 1.16.3), `make` in the clone. Every Python
+  block of the README was taken out of it by a script and run there,
+  the manual's blocks one after another as a reader would, before
+  `make` and after: all run, and the quick start prints the line the
+  README shows.
+* **It found a fault no baseline here had shown.** With the kernels
+  built, the near inverse of a box of 2 304 unknowns took 12.9 s to
+  build where NumPy alone takes 0.4, and the solve after it 14.0 s
+  where 1.1. `threads.blas(1)` was doing nothing: NumPy and SciPy as
+  `pip` installs them bring an OpenBLAS each, whose functions are named
+  `scipy_openblas_...`, and `threads.py` looked for one library with
+  the plain names, which is what a distribution's packages have and
+  what every run on this machine had used. So the BLAS kept its twelve
+  threads under the kernel's own. `threads` now sets every OpenBLAS the process has loaded, under either
+  spelling (and looks again when SciPy's linear algebra has been
+  imported since): 0.1 s for the near inverse and 0.1 s for the solve.
+* **The check that should have caught it** skipped without a word when
+  no library was found. `validate_precond.py` now finds the loaded
+  libraries by its own reading of the process's map, fails if
+  `threads` finds none of them, and asks each one for its count inside
+  the block. On the old `threads.py` in the new environment it fails
+  three checks; with only the first of the two libraries set (a planted
+  fault) it fails one.
+* **The baseline in the new environment,** in the fresh clone with the
+  kernels built there: 28 passed, 3 skipped, none failed. The three
+  need CuPy (two) and the `vtk` package, which that environment does
+  not have. In the development environment, after the change to
+  `threads`: 31 passed, none skipped, none failed.
+
+**Not done.**
+
+* Python 3.12 has not been run: only 3.14 is on this machine. The
+  sources parse as 3.12.
+* Any system but Linux, and any BLAS but OpenBLAS: with MKL or
+  Accelerate `threads.blas` still does nothing.
+* A package: glint is still used from its `src` folder by way of
+  `PYTHONPATH`.
+
 ## Deferred
 
 Dielectrics and wires, GPU work beyond the pair integrals of
