@@ -3081,6 +3081,439 @@ Not done: any of this in the fast solver, and the array the coupon is a
 cell of (about 100 000 unknowns, with four sheets meeting where its
 walls cross).
 
+### 17. STL import
+
+Added 2026-12-14. Asked after the coupon was redrawn: an STL import
+function.
+
+* **Build:** a reader for STL files, binary and ASCII, that makes one
+  surface of a file's separate facets.
+* **Measure:** files written and read back, corner for corner and by
+  the solution on them; files written by Gmsh; the STL files already on
+  this machine, against another reader.
+* **Depends on:** prototype 1 (the mesh), and 16 where surfaces meet.
+
+**What is built** (`surfmesh.read_stl(path, scale=1.0, tol=1e-6)`).
+
+* **One surface from separate facets.** An STL file gives every
+  triangle three corners of its own and does not say which triangles
+  share one. Corners that are the same to the last bit become one
+  vertex, and then those within `tol` of the size of the whole do, in
+  chains (`weld` does the same for meshes and now shares the code).
+  The default of a millionth is above what a binary file's single
+  precision resolves and far below an edge a mesh can use; `tol=0`
+  merges identical corners only. Vertices are numbered as the file
+  first names them and triangles keep the file's order.
+* **Binary or ASCII** is told by the file's length, which a binary
+  file's count of facets fixes, and not by its first word: binary files
+  whose heading begins "solid" exist.
+* **Facets that are not triangles of the surface.** A facet with two
+  corners in one point is dropped; its neighbours meet without it. A
+  facet the file has twice is kept once. A facet with a corner on the
+  line between its other two (or within the tolerance of it), which CAD
+  programs write where a corner of one face lies along the edge of the
+  next, is taken out, and every other triangle on that line is cut in
+  two at the corner, so that the surface stays whole there. (The first
+  version refused such a file. One of the 39 below has two such
+  facets.)
+* **Units.** An STL file names none; `scale` is what one of its units
+  is in metres. The tolerance is relative and does not depend on it.
+* **Orientation** is the file's order of corners, not its normal
+  vectors, which are not read. `orient()` follows as for any import.
+* **The shape of a triangle** (`TriMesh.quality`): twice the inscribed
+  circle's radius over the circumscribed one's, 1 for equilateral. With
+  `edge_lengths()` and `components()` it says whether a file is a mesh
+  or a tessellation.
+
+#### Result (2026-12-14)
+
+`validation/validate_stl_import.py`, 63 checks, with a writer of its
+own; nothing in it needs Gmsh.
+
+* **Round trip.** A sphere, a plate, a box with a fin and two plates
+  through each other: from ASCII with 17 digits every corner of every
+  triangle comes back to the last bit, from binary the same rounded to
+  single precision, with no vertex double and with the original's
+  pieces, junction edges and number of functions.
+* **The solution.** The EFIE's backscatter on the mesh read back is the
+  original's to 1.5e-15 from ASCII and 7.1e-8 from binary on a sphere,
+  and to 6.6e-16 and 2.9e-8 on a fin on a plate, where the vertex
+  numbers decide which triangles each junction function gets.
+* **Tolerance.** With every corner of every facet moved on its own by
+  up to 2e-7 of the size, the default joins them into the original
+  surface, in millimetres and in kilometres alike; `tol=0` leaves 320
+  facets with 960 vertices and no function.
+* **A corner on the next triangle's edge.** A plate with one triangle
+  cut at the middle of an edge, its neighbour across that edge left
+  whole, and a facet without area between them: read, it is the plate
+  with both cut, one surface with the plate's area exactly and its
+  orientation. The same with the corner 1e-8 off the line, with two
+  such corners on one edge, and at a free edge, where the facet just
+  goes; with `tol=0` and the corner off the line it stays, a sliver.
+* **Refusals**, each naming the file: empty, not STL, binary cut short
+  or padded (also under a heading that begins "solid"), a loop of four
+  corners, a file that stops inside a facet, a coordinate that is not a
+  number or not finite, no facet with an area.
+* **The validator can fail.** Fifteen faults were put into the reader
+  one at a time (no merging within the tolerance, an absolute
+  tolerance, duplicates kept, vertices sorted, the normal read as a
+  corner, the scale ignored, "solid" taken to mean ASCII, loops not
+  counted, non-finite numbers let through, the last facet lost, the
+  corners reversed, a wrong quality; and in the cutting at a low
+  corner: nothing cut, the halves the wrong way round, cuts that meet
+  in one triangle); each fails it. The first run of the first twelve
+  caught eleven, and the check on the tolerance was rewritten for the
+  twelfth.
+* **Gmsh's STL** (`validate_msh_import.py`, gate 6). One mesh of a
+  sphere, 620 triangles, saved as `.msh`, ASCII STL and binary STL:
+  the ASCII file gives the `.msh` file's triangles exactly and the
+  binary one to 1.5e-8, in the same order.
+* **The STL files on this machine**, 39 of them (23 ASCII, 16 binary,
+  297 455 facets; the examples and test shapes that came with other
+  programs, and one model made for printing). All are read. Read with
+  `tol=0` and compared with VTK's reader, all 39 have the same
+  vertices, and 38 the same area: to 4.2e-7 on the ASCII files (VTK
+  keeps single precision) and exactly on the binary ones. The 39th has
+  24 facets twice, kept once here, and its area is less by 6.4e-4.
+  With the default tolerance five files come out with a number of
+  triangles other than the file's, 108 fewer in all. One file, the one
+  with the facets given twice, has triangles lying on top of each other
+  where surfaces meet; it is read, and `components()` and `orient()`
+  refuse it, as they refuse any such mesh.
+* **Time.** A sphere of 1.0 million triangles: 2.4 s from a binary
+  file of 50 MB, 11 s and 2.3 GB of memory from an ASCII one of 232 MB.
+* **What those files are.** 34 of the 39 are closed surfaces as read,
+  so facets joined by their corners is enough for most. As meshes they
+  are another matter: the worst triangle's shape is under 0.1 in 27 of
+  them and under 0.01 in 15 (1.9e-7 at the least), and the longest edge
+  is 62 times the shortest in the median file. Five have no triangle
+  under 0.5.
+
+An STL file is geometry, then, and the mesh has to be made on it: the
+user's remark on these results (2026-12-14: "the intention behind the
+STL import usually won't be that it's fully meshed for simulation, but
+rather just geometry that still requires meshing"), and prototype 18.
+Gmsh's own remeshing of an STL file was tried first (`ClassifySurfaces`
+at 40 degrees, `CreateGeometry`, a mesh size of a thirtieth of the
+part) on eight of the files: six came back as closed meshes, two of
+them with no triangle's shape under 0.29, one with 0.10 and three with
+triangles under 0.005 still in them; one file was refused by Gmsh, and
+one was not done in five minutes.
+
+### 18. A mesh on a given surface
+
+Added 2026-12-14. Asked after prototype 17: an STL file is usually
+geometry that still requires meshing.
+
+* **Build:** a mesher that takes a surface given by triangles of any
+  size and shape and puts a mesh of a set edge length on it, in glint's
+  own code.
+* **Measure:** surfaces drawn the way CAD programs write them, with
+  known area, volume, edges and corners; the solution on the new mesh
+  against Mie and against structured meshes; the STL files on this
+  machine, with the distance to the given surface taken by another
+  program; time at size.
+* **Depends on:** prototype 17 (the surface), 16 (junctions are kept).
+
+Not Gmsh: it is GPL, and its own remeshing of an STL file gave a mesh
+fit to solve on for two or three of eight files (prototype 17).
+
+**What is built** (`remesh.remesh(mesh, h, angle=40.0, sweeps=6)`,
+`src/remesh.py`; NumPy and SciPy alone).
+
+* **The method** is the isotropic remeshing of Botsch and Kobbelt
+  (2004), which works on the surface as it lies in space and needs no
+  map of it onto a plane. Six times over: every edge longer than
+  4/3 h is cut in two; every edge shorter than 4/5 h is drawn together
+  into one of its ends; an edge between two triangles is turned to join
+  their other two corners where the angles facing it add up to more
+  than a half turn; and every vertex is moved toward the middle of its
+  neighbours and put back onto the given surface.
+* **What stays.** An edge of the given surface that turns by more than
+  `angle`, a free edge and a junction are sharp; sharp edges form
+  curves, curves end or bend at corners, and the triangles within the
+  curves round them are a patch. A mesh edge on a curve is never
+  turned, a vertex on a curve moves along it and is drawn together only
+  with its neighbour on it, a corner is never moved, and a vertex
+  inside a patch is put back onto that patch. The default of 40 degrees
+  is above the turn CAD programs leave between the facets of a round
+  face (OpenCascade's default is 0.5 rad) and below a chamfer's 45; on
+  three of five CAD files tried, 40 left fewer triangles of poor shape
+  than 30 (1.3 % for 3.5 %, 7.8 % for 9.9 %, 0.4 % for 0.7 %), and on
+  the other two as many.
+* **Put back exactly.** The nearest point of the given triangles of the
+  vertex's patch, or of the given edges of its curve, and not of
+  samples of them. The triangles are found through points that cover
+  each of them (rows along its longest edge, so that a long thin one
+  gets a row of points and not a lattice) in a tree, with the patch as
+  a fourth coordinate; every triangle is tried that has a covering
+  point within the best distance so far plus the covering radius, so
+  none that could hold a nearer point is left out. A triangle that
+  faces the other way is not taken, so that a patch that folds back on
+  itself does not catch the vertices of its other side.
+* **Many at a time.** Each step is done in NumPy on all the edges it
+  applies to at once: of the edges that could be drawn together, a set
+  of ones that do not touch is taken (by lot, and then again among
+  those left), changed, and the rest looked at anew.
+* **Short edges first.** As given, a CAD surface has triangles many
+  times h long. Cut first, each makes several times the pieces it has
+  room for (one part: 220 000 triangles on the way to 27 000), so the
+  short edges are drawn together before any long one is cut. Triangles
+  that long can leave a curved surface as their corners move, so in
+  that first step, and wherever an edge longer than 4/3 h is turned, a
+  triangle that is changed has to stay within h/10 of the given
+  surface.
+* **A vertex that cannot be put on the surface** without leaving a
+  triangle with no area stays where it is, is tried again each time
+  round, and is reported at the end by a warning that says how many
+  there are and how far off.
+
+#### Result (2026-12-14)
+
+`validation/validate_remesh.py`, 33 checks. Whether a vertex lies on the
+given surface is asked there of the surface's planes, and on the files
+below of VTK, not of the mesher.
+
+* **Flat faces come back exactly.** A box of 12 triangles at h a tenth
+  of its length: 1 054 triangles, closed and outward, area and volume to
+  2.7e-15, its 8 corners among the vertices, its 12 edges covered from
+  end to end by 96 mesh edges. Edges 0.56 to 1.33 h (mean 0.93), shape
+  0.61 at worst and 0.94 in the median. An L-shaped plate keeps its
+  area, its outline and its six corners; a plate with a fin, 6
+  triangles, has the fin's foot in 16 edges of three triangles each.
+* **Curved ones to rounding.** A cylinder of 48 strips and a sphere of
+  96 by 24 facets: every vertex on the given surface to 1.1e-16 and
+  1.7e-16, the cylinder's area and volume 0.9966 and 0.9957 of the
+  given (the new facets are chords of it), its rims covered by mesh
+  edges, and the needles gone: worst shape 0.009 given and 0.55
+  remeshed, 0.126 and 0.66 on the sphere.
+* **Thin.** A plate a fifth of h thick stays closed with its volume
+  exact and every vertex on its own face; so does a tube whose wall is
+  thinner than a chord of length h sags (192 vertices outside, 181
+  inside, volume 1.000 of the given). Between the plate's two faces the
+  triangles are as narrow as the plate is thick: shape 0.29.
+* **Topology.** A hole a quarter of h across is still a hole, of three
+  edges. An eight-sided column keeps its long edges at the default
+  angle, with its area exact, and loses them at 60 degrees (area less
+  by 1.1e-2).
+* **The given triangles do not show.** A square as 2 triangles and as a
+  fan of 400 needles (shape 4e-3): 1 024 and 1 088 triangles, worst
+  shape 0.83 and 0.54.
+* **The solution.** A sphere of 64 by 32 facets, remeshed at a tenth of
+  a wavelength and solved with the CFIE: its RCS over the E plane is
+  within 0.08 dB of an icosphere's with its vertices on the sphere, and
+  within 0.31 dB of the Mie series (both meshes are inscribed, which is
+  most of that). With the EFIE, backscatter under four waves against
+  structured meshes: a box 0.05 dB, a fin on a plate 0.21 dB, a
+  cylinder 0.11 dB.
+* **From a file.** The cylinder written as a binary STL file in
+  millimetres, read and remeshed: closed, on the given surface to
+  1.3e-8 (single precision).
+* **The validator can fail, with two exceptions.** Twenty faults were
+  put into the mesher one at a time. Eighteen fail it: vertices not put
+  back (on a patch, on a curve), curve edges turned, corners or curve
+  vertices drawn away, common neighbours not counted, triangles turned
+  over, a search that covers too little, patches not told apart,
+  facets that face away taken, long edges left, nothing sharp, a bend
+  in a curve not a corner, no relaxing, no turning, the two ways of
+  cutting a triangle wrong, a flat triangle not taken back. Three of
+  these passed at first and got checks of their own (the hole; the cut
+  after the last turning; the flat triangle). The two that still pass
+  are the rules that keep long triangles to the surface before they
+  are cut: none of the made shapes needs them. Their measure is on the
+  files.
+* **Two faults of mine, found by the checks that do not ask the
+  mesher.** The search missed the nearest triangle on long thin facets
+  (I had the covering radius too small): the validator's cylinder was
+  off the surface by 4.2e-4, and VTK saw the same on five files. Later
+  a guard I added left vertices off the surface in five files, up to
+  0.03 of the part's size, which VTK saw and the made shapes did not.
+  The causes were long edges turned into chords through curved parts
+  before they were cut, and the guard itself, which took back any
+  vertex whose triangles turned far as it was put on the surface; it
+  is now only for a triangle left with no area.
+* **The STL files on this machine** (prototype 17), each at h a
+  fortieth of its size. 38 of the 39 are remeshed; the one with
+  triangles lying on top of each other is refused by `orient()`. The
+  34 that are closed stay closed. Every vertex of all 38 is on the
+  given surface to 4.0e-16 of the size by VTK, none had to be left off
+  it, and no edge is longer than 1.3333 h. The mean edge is 0.93 h in
+  the median file (0.73 to 1.03). 283 876 given triangles become
+  407 430 in 62 s.
+* **Shape on those files.** The worst triangle's shape is 0.48 in the
+  median file, where it was 0.022 as given. 26 files have no triangle
+  under 0.3; 7 have some, up to 1 % of their triangles; 5 have more
+  (55 %, 22 %, 22 %, 8 %, 1.4 %). Those are where sharp edges run
+  closer together than h, and one length cannot do better: of the
+  triangles under 0.3, all three corners are on sharp curves for 160
+  of 160 on one part, 116 of 120 on another and 23 of 24 on a third.
+  On the propeller it is 54 of 138, with two corners on curves for 75
+  more.
+* **Against Gmsh on the same eight files** (prototype 17): four with no
+  triangle under 0.3 (worst shape 0.54, 0.48, 0.56, 0.34) where Gmsh
+  had two; one closed with 0.3 % under it where Gmsh failed; two with
+  8 % and 55 %, the parts that are thin against h; and the file with
+  overlapping triangles refused, where Gmsh did not finish.
+* **What the two ungated rules are worth.** Without the one in the
+  first drawing together, one CAD part of the 38 comes out with eleven
+  times its area in 346 394 triangles, 80 125 of its vertices off the
+  surface. Without the one in the turning of long edges, one vertex in
+  one file is counted as off the surface.
+* **Time.** 48 to 488 microseconds a triangle: a box to 24 826
+  triangles in 1.2 s and to 250 872 in 95 s, a cylinder to 185 200 in
+  90 s, a sphere to 347 566 in 26 s and to 991 216 in 229 s with 2.7 GB.
+  The slowest, the box, is a case in which the first cut leaves a
+  regular lattice of edges just under 4/5 h, which takes many rounds
+  to thin. The first version took 80 s for a part it now does in 9 s:
+  it cut before it drew together, searched a refined copy of the
+  surface that had the same excess of pieces, and took the shortest
+  edge first, which makes a row of edges go one a round.
+
+The baseline with the kernels and the device, run whole at the end:
+28 passed, none skipped, none failed.
+
+Not done:
+
+* One length for the whole surface. A size that follows the part
+  (finer where sharp edges run close together, at small radii) is what
+  the files with narrow triangles need; `h` is a number, not yet a
+  function of place.
+* Nothing is bridged. A rim, a chamfer or a slot narrower than h is
+  kept as it is, in triangles as narrow as it.
+* A curve with a radius well under h (a small hole, a thin rod) keeps
+  three or four of its vertices: a rod of radius h/2 comes out with
+  three or four sides and half its volume.
+* Gaps in the given surface are kept as free edges, and a corner of one
+  facet on the edge of the next is joined only where the file has a
+  facet between them (prototype 17). A surface with triangles lying on
+  top of each other is refused.
+* Speed. It is NumPy throughout; a compiled kernel was not tried.
+* The warning for vertices left off the surface was raised by none of
+  the 38 files in the end, and by no made shape: its count and its
+  distance are not gated.
+
+### 19. Files for ParaView
+
+Added 2026-12-14. Asked after prototype 18: a ParaView export feature.
+
+* **Build:** meshes and solutions as files ParaView opens, written by
+  glint itself.
+* **Measure:** the files read back by a reader of the validator's own,
+  by the VTK library and by ParaView; what is in them against the
+  basis; faults planted in the writer; a real solution looked at.
+* **Depends on:** prototype 1 (the mesh and the basis); 16 for the
+  functions at a junction.
+
+**What is built** (`src/export.py`; NumPy alone).
+
+* **The file** is VTK's XML PolyData (`.vtp`) with its numbers as raw
+  bytes after the text, little-endian, 8-byte lengths: the form that
+  costs nothing to write and that ParaView reads fastest. A set of
+  files is tied by a `.pvd` file, which ParaView shows on its time
+  line. Nothing of VTK is needed to write them.
+* **A mesh** (`write_mesh`) keeps its shared vertices, so that
+  ParaView's own filters see how the triangles are joined. Each
+  triangle carries its shape, its area, its piece, whether that is
+  closed, and how many of its edges are free or junctions: what one
+  wants to colour by after an import or a remeshing.
+* **A current** (`write_current`) is written with three points to a
+  triangle and the current at each. An RWG current is linear in each
+  triangle and shares only its component across an edge with the next
+  triangle, so a file with shared vertices could hold an average of it
+  at best; with points of its own each triangle shows the basis's
+  current exactly, breaks along the edges included. Each triangle also
+  has the current at its centroid, its divergence and, given the
+  wavenumber, its charge. Several solutions on one mesh go in by name.
+* **A cycle** (`write_cycle`): the same at steps of the period, real,
+  the current as it is at each instant, with a `.pvd` file to play it.
+* **A pattern** (`write_pattern`): any quantity over directions as a
+  surface round a point, its radius what the caller gives.
+* **Complex numbers** go in as three arrays, `_re`, `_im` and `_abs`.
+* **The coupon** (`examples/patch_coupon/sweep.py --paraview MHZ`)
+  writes its currents at one frequency: both feeds, and the H feed
+  driven from 50 ohms, with a cycle of the last.
+
+#### Result (2026-12-14)
+
+Three validators, because "ParaView opens it" is three questions.
+
+* **What is in the files** (`validate_export.py`, 37 checks, needs
+  nothing). Read back by a reader written in the validator from the
+  format's description: points, triangles and arrays of every kind to
+  the last bit, in single precision rounded to it; the text well-formed
+  XML, the blocks of numbers end to end.
+* **The current, from the file alone.** At both ends of every edge of
+  every triangle, the current's component out across the edge is the
+  sum of that edge's coefficients with their signs: to 9.0e-16 on a
+  sphere, 6.8e-16 on a fin on a plate (12 functions at the junction)
+  and 6.3e-16 on a box with a fin. With the current lying in its
+  triangle (to 6.8e-16) that fixes it at every corner. The value at the
+  centroid is the functions' there to 2.2e-15, the divergence times the
+  area what leaves across the edges to 1.1e-16, and the charge adds up
+  to nothing over the mesh to 2.9e-17.
+* **The cycle.** The step at 0 is `_re` and the one at 90 degrees
+  `-_im`; the mean square over the steps is half of `_abs` squared to
+  2.4e-8 (single precision); and from the step before one to the step
+  after it the charge of each triangle changes by what flows into it,
+  to 4.8e-8,
+  which is the time convention and the sign of the charge seen from the
+  files.
+* **VTK reads them** (`validate_export_vtk.py`, 9 checks, needs the
+  `vtk` package): its reader finds every point, cell and array, by
+  name and to the last bit, without a complaint. Its Feature Edges
+  filter, which goes by the shared points, counts the mesh's own free
+  and junction edges: 14 and 0 on a plate, 36 and 6 on a fin on a
+  plate, 8 and 4 on a box with a fin, none on a closed box; and 324 on
+  a current of 108 triangles, each on its own points.
+* **ParaView opens them** (`validate_export_paraview.py`, 7 checks,
+  needs `pvpython`; ParaView 6.0.1 here): the arrays by name with
+  their components and their least and greatest, the cycle's steps on
+  the time line at their angles with the current of each, the mesh's
+  free and junction edges by ParaView's filter.
+* **The validators can fail.** 23 faults were put into the writer one
+  at a time: lengths and offsets of the blocks wrong, the byte order,
+  the cells' ends, a name not escaped, the size of a complex vector,
+  single precision, the sign of the charge, the cycle turned the other
+  way, the divergence without its signs or its area, the corners in
+  another order, the centroid's value at the corners, the frequency,
+  the edge counts, closed and open exchanged, the steps' file names and
+  angles, the pattern's angles, facing and centre, a number that is not
+  finite. All 23 fail the first validator; the VTK one catches 9 of
+  them and the ParaView one 9, the faults in the form of the file.
+* **A name.** The module was `paraview.py` at first. ParaView's own
+  package for Python has that name, and with glint's `src` on the path
+  `pvpython` found glint's module in place of its own and stopped. It
+  is `export.py`.
+* **Looked at.** A sphere a wavelength across under a plane wave: the
+  current is largest on the lit side at 5.5e-3 A/m, where twice the
+  incident H is 5.3e-3. The coupon at 1420.4 MHz on the plate of 89 mm
+  (4 944 triangles, a file of 4.8 MB with three solutions, and 24
+  steps of 1 MB): at the step 90 degrees into the cycle the plate
+  carries charge of one sign along one of its edges and of the other
+  along the edge across from it, which is the half-wave mode the feed
+  excites.
+* **Time and size.** 1.0 million triangles: the mesh in 0.3 s and
+  85 MB; a current in 1.3 s and 418 MB, 274 MB in single precision,
+  190 MB without the three points a triangle (0.8 s).
+* **A mistake.** Trying the coupon's script after the change, I ran a
+  sweep of one point, which wrote over `results/coupon_coarse.npz`,
+  that morning's sweep of nine. It was run again (five minutes) and is
+  the table in the example's README row for row.
+
+The baseline with the kernels and the device, run whole at the end:
+31 passed, none skipped, none failed.
+
+Not done:
+
+* Fields off the surface. glint has no near field yet; a plane or a
+  volume of E and H would be another kind of file (`.vti`, `.vts`).
+* The far field is the caller's to compute (`farfield.far_field`);
+  `write_pattern` only draws what it is given.
+* A sweep as one thing. `write_series` ties files by frequency or by
+  angle, and nothing calls it but the cycle.
+* The numbers are not compressed.
+* Ports and incident waves are not drawn.
+
 ## Deferred
 
 Dielectrics and wires, GPU work beyond the pair integrals of

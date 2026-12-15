@@ -12,6 +12,7 @@
     python3 examples/patch_coupon/sweep.py isolated --h-plate 6 --band 1380 1660 15
     python3 examples/patch_coupon/sweep.py --check         the mesh only
     python3 examples/patch_coupon/sweep.py --joint 1500    current into the walls
+    python3 examples/patch_coupon/sweep.py --paraview 1500    the currents, to look at
 
 For each frequency: the input impedance at the H feed with the V feed
 shorted at its foot (``1 / Y11``), ``S11`` and ``S21`` in 50 ohms, how far
@@ -76,6 +77,9 @@ def main():
     ap.add_argument('--joint', type=float, default=None, metavar='MHZ',
                     help='at this frequency, the current that crosses '
                     'from the ground into the walls, and stop')
+    ap.add_argument('--paraview', type=float, default=None, metavar='MHZ',
+                    help='at this frequency, write the currents as files '
+                    'for ParaView (results/*.vtp and *.pvd), and stop')
     a = ap.parse_args()
     kw = dict(coupon.CASES[a.case], **coupon.MESHES[a.mesh])
     kw['tw'] = a.tw
@@ -108,6 +112,28 @@ def main():
               'go up the walls (magnitudes added round the foot)'
               % (a.joint, 1e3 * abs(prt[0].current(sols[0])), 1e3 * inner,
                  1e3 * outer, 1e3 * up))
+        return
+    tag = ('%s_%s' % (a.case, a.mesh)
+           + ('_tw%g' % a.tw if a.tw and kw['walls'] else '')
+           + ('' if a.lift == 0.0 else '_lift%g' % a.lift)
+           + ('_hfoot%g' % a.h_foot if a.h_foot and not a.lift else '')
+           + ('_discs_%s' % a.gap if a.discs else '')
+           + ('' if a.plate is None else '_plate%g' % a.plate)
+           + ('' if a.feed is None else '_feed%g' % a.feed))
+    if a.paraview is not None:
+        import export
+        f = a.paraview * 1e6
+        k = 2 * np.pi * f / coupon.dense.C0
+        y, sols = coupon.two_port(rwg, prt, f)
+        coef = coupon.fed(y, sols)[0]
+        out = os.path.join(HERE, 'results')
+        os.makedirs(out, exist_ok=True)
+        stem = os.path.join(out, '%s_%gMHz' % (tag, a.paraview))
+        # one volt at each feed with the other shorted at its foot, and
+        # the H feed driven from 50 ohms with the V feed closed on 50
+        print('  ' + export.write_current(
+            stem, rwg, {'H': sols[0], 'V': sols[1], 'fed': coef}, k))
+        print('  ' + export.write_cycle(stem + '_cycle', rwg, coef, k))
         return
     fs = np.linspace(a.band[0], a.band[1], int(a.band[2])) * 1e6
     print('     MHz       Z at the H feed     S11 dB  S21 dB   H against V   '
@@ -146,13 +172,6 @@ def main():
           % (s11[i], fs[i] / 1e6, res[j], fs[j] / 1e6))
     out = os.path.join(HERE, 'results')
     os.makedirs(out, exist_ok=True)
-    tag = ('%s_%s' % (a.case, a.mesh)
-           + ('_tw%g' % a.tw if a.tw and kw['walls'] else '')
-           + ('' if a.lift == 0.0 else '_lift%g' % a.lift)
-           + ('_hfoot%g' % a.h_foot if a.h_foot and not a.lift else '')
-           + ('_discs_%s' % a.gap if a.discs else '')
-           + ('' if a.plate is None else '_plate%g' % a.plate)
-           + ('' if a.feed is None else '_feed%g' % a.feed))
     extra = {}
     if a.power:
         pw = np.array(power)

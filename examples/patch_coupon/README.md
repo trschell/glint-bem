@@ -86,6 +86,13 @@ the whole body. With the compiled kernels a frequency takes 30 s at
     python3 examples/patch_coupon/sweep.py --discs --gap ground --band 1485 1500 2
     python3 examples/patch_coupon/sweep.py nowall --band 1500 1650 11
     python3 examples/patch_coupon/sweep.py isolated --h-plate 6 --band 1380 1660 15
+    python3 examples/patch_coupon/sweep.py --plate 89 --paraview 1420.4    the currents, for ParaView
+
+The last writes, in `results/`, a `.vtp` file with the current and the
+charge of three solutions (`H` and `V`: one volt at that feed with the
+other shorted at its foot; `fed`: the H feed driven from 50 ohms with
+the V feed closed on 50), and a `.pvd` file that plays the third
+through a cycle.
 
 It needs the `gmsh` program, and is several times faster with the
 compiled kernels (`make`). The admittance matrices of a sweep are kept

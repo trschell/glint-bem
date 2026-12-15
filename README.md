@@ -9,7 +9,7 @@ left. The working example is radar backscatter at X band from half a
 cylinder, a curved piece of sheet metal as tall as it is wide; a long
 thin pole is the second test case.
 
-**Status (2026-12-14):** the plan's sixteen prototypes are built and
+**Status (2026-12-14):** the plan's nineteen prototypes are built and
 measured. The dense oracle passes its gates and has solved the working
 example up to eight wavelengths across (30 000 unknowns). The multilevel
 operator (`src/mlfmm.py`) reproduces the oracle's matrix-vector product
@@ -126,6 +126,56 @@ rwg = surfmesh.RWG(surfmesh.weld([skin, fin]).orient())
 choice = formulation.Formulation(rwg, k, cfie='closed')   # the box; the fin stays on the EFIE
 ```
 
+A mesh can be read from a file as well (`surfmesh.read_msh`, a Gmsh
+`.msh` file). An STL file is read as geometry: its facets, each written
+with corners of its own, are joined into one surface
+(`surfmesh.read_stl`, binary or ASCII), and `remesh.remesh` then makes a
+mesh of a set edge length on that surface:
+
+```python
+import remesh
+part = surfmesh.read_stl('part.stl', scale=1e-3)             # a file in millimetres
+mesh = remesh.remesh(part, h=0.1 * wavelength).orient()
+print(mesh.nt, mesh.components()[1], mesh.edge_lengths().max(), mesh.quality().min())
+```
+
+An STL file names no unit, hence `scale`. What a CAD program writes is a
+tessellation made to be looked at or printed, with triangles as large as
+the part is flat and as thin as it takes; `remesh` puts triangles near
+equilateral, with edges near `h` and none over 4/3 `h`, on the same
+surface, every vertex on it. Edges of the part sharper than `angle` (40
+degrees unless told otherwise), free edges and junctions are kept as
+chains of mesh edges, and corners as vertices: a box keeps its edges, a
+plate its outline, a fin its foot. It is one length for the whole
+surface, so where two sharp edges run closer together than `h` (the rim
+of a thin plate, a narrow chamfer) the triangles between them are as
+narrow as the gap; `mesh.quality()` (1 for equilateral) shows them. And
+where a rounded part folds more sharply than triangles of size `h` can
+follow, a vertex may be left a little off the surface rather than spoil
+a triangle, with a warning that says how many and how far. It needs
+nothing but NumPy and SciPy, and takes 50 to 500 microseconds a
+triangle: four minutes for a million.
+
+A mesh or a solution is written for ParaView with `export`:
+
+```python
+import export
+export.write_mesh('part', mesh)                  # part.vtp: shape, piece, free edges
+export.write_current('sphere', rwg, current, k)  # sphere.vtp: J, its divergence, the charge
+export.write_cycle('sphere_cycle', rwg, current, k)   # sphere_cycle.pvd: the current through a cycle, to play
+```
+
+The files are VTK's XML PolyData, written by glint itself. A mesh keeps
+its shared vertices, so that ParaView's Feature Edges filter draws the
+free edges and the junctions, and each triangle carries its shape, its
+piece and how many of its edges are free. A current is written with
+three points to a triangle and the current at each: linear in each
+triangle and broken along the edges, which is the current as the RWG
+basis has it and not a smoothed picture of it. Complex quantities are
+three arrays (`J_re`, `J_im`, `J_abs`); several solutions on one mesh
+are given by name (`{'H': ..., 'V': ...}`). `export.write_pattern`
+draws a quantity over directions as a surface round a point.
+
 For a mesh too large for the full matrix, the multilevel operator takes
 its place:
 
@@ -172,7 +222,9 @@ run many times slower.
 
 | Module | What it holds |
 |---|---|
-| `src/surfmesh.py` | meshes, generators (sphere, plate, box, cylinder, open cylindrical sheet, a plate with narrow slots meshed by Gmsh), bending a flat mesh round a cylinder, welding meshes into one surface, Gmsh import, what is closed and which way is out, the RWG basis with its functions on junction edges |
+| `src/surfmesh.py` | meshes, generators (sphere, plate, box, cylinder, open cylindrical sheet, a plate with narrow slots meshed by Gmsh), bending a flat mesh round a cylinder, welding meshes into one surface, Gmsh and STL import, the shape of each triangle, what is closed and which way is out, the RWG basis with its functions on junction edges |
+| `src/export.py` | meshes, currents (also through a cycle) and patterns as files for ParaView |
+| `src/remesh.py` | a mesh of a set edge length on a surface given by triangles (an STL file's), with its sharp edges, corners, free edges and junctions kept |
 | `src/quadrature.py` | triangle rules, including the corner-graded rules for touching triangles |
 | `src/potint.py` | closed-form potential integrals over a triangle |
 | `src/dense.py` | the EFIE, MFIE and CFIE matrices, and single rows of them for checking a fast operator |
@@ -205,6 +257,8 @@ and a skip is counted separately, never as a pass. The validators gate
 on closed forms, exact identities and brute-force integration rather
 than on stored outputs. Two of them (`validate_msh_import.py` and
 `validate_detail.py`) mesh with the `gmsh` program and skip without it;
+`validate_export_vtk.py` needs the `vtk` package for Python and
+`validate_export_paraview.py` ParaView's `pvpython`;
 `validate_kernels.py`, `validate_setup.py`, `validate_matvec.py` and
 `validate_junction_kernels.py` need the kernels built,
 `validate_device.py` CuPy and a CUDA device, and `validate_devtree.py`

@@ -128,6 +128,15 @@ class TriMesh(object):
         return np.linalg.norm(self.v[pairs[:, 0]] - self.v[pairs[:, 1]],
                               axis=1)
 
+    def quality(self):
+        """``(nt,)``: the shape of each triangle, twice the radius of
+        its inscribed circle over that of its circumscribed one: 1 for
+        an equilateral triangle, toward 0 for a sliver."""
+        tv = self.tv
+        a, b, c = (np.linalg.norm(tv[:, i - 1] - tv[:, i - 2], axis=1)
+                   for i in range(3))
+        return (4.0 * self.area) ** 2 / (a * b * c * (a + b + c))
+
     def is_closed(self):
         """True if every edge belongs to exactly two triangles. (A body
         with a fin on it is not, by this; :meth:`components` says which
@@ -768,6 +777,24 @@ def concatenate(meshes):
                    np.concatenate([m.t + o for m, o in zip(meshes, offset)]))
 
 
+def _coincident(v, reach):
+    """Points within ``reach`` of each other taken as one point (in
+    chains: a to b and b to c makes all three one). Returns ``(keep,
+    new)``: the points kept, the first of each group in their order, and
+    the new number of every point."""
+    from scipy.spatial import cKDTree
+    near = cKDTree(v).query_pairs(reach, output_type='ndarray')
+    graph = coo_matrix((np.ones(len(near)), (near[:, 0], near[:, 1])),
+                       shape=(len(v), len(v)))
+    group = connected_components(graph, directed=False)[1]
+    first = np.full(group.max() + 1, len(v), dtype=np.int64)
+    np.minimum.at(first, group, np.arange(len(v)))
+    keep = np.sort(first)                    # one vertex a group, in order
+    renum = np.empty(len(v), dtype=np.int64)
+    renum[keep] = np.arange(len(keep))
+    return keep, renum[first[group]]
+
+
 def weld(meshes, tol=1e-9):
     """Several meshes as ONE surface: vertices that coincide become one
     vertex, so that triangles of different meshes share edges where the
@@ -782,22 +809,12 @@ def weld(meshes, tol=1e-9):
     common) is kept once. The result is not oriented: call
     :meth:`TriMesh.orient`.
     """
-    from scipy.spatial import cKDTree
     meshes = list(meshes)
     v = np.concatenate([m.v for m in meshes])
     offset = np.cumsum([0] + [m.nv for m in meshes[:-1]])
     t = np.concatenate([m.t + o for m, o in zip(meshes, offset)])
-    near = cKDTree(v).query_pairs(tol * np.ptp(v, axis=0).max(),
-                                  output_type='ndarray')
-    graph = coo_matrix((np.ones(len(near)), (near[:, 0], near[:, 1])),
-                       shape=(len(v), len(v)))
-    group = connected_components(graph, directed=False)[1]
-    first = np.full(group.max() + 1, len(v), dtype=np.int64)
-    np.minimum.at(first, group, np.arange(len(v)))
-    keep = np.sort(first)                    # one vertex a group, in order
-    renum = np.empty(len(v), dtype=np.int64)
-    renum[keep] = np.arange(len(keep))
-    t = renum[first[group]][t]
+    keep, new = _coincident(v, tol * np.ptp(v, axis=0).max())
+    t = new[t]
     once = np.unique(np.sort(t, axis=1), axis=0, return_index=True)[1]
     return TriMesh(v[keep], t[np.sort(once)])
 
@@ -874,6 +891,187 @@ def read_msh(path):
     renum = -np.ones(len(tags), dtype=np.int64)
     renum[lookup[used]] = np.arange(len(used))
     return TriMesh(coords[lookup[used]], renum[lookup[tris]])
+
+
+def _stl_binary(data):
+    """The corners of a binary STL's facets, ``(n, 3, 3)`` float64, or
+    None if ``data`` is not one: 80 bytes of heading, the number of
+    facets, and 50 bytes a facet (a normal, three corners, two spare
+    bytes), which fixes the file's length."""
+    if len(data) < 84:
+        return None
+    n = int(np.frombuffer(data, dtype='<u4', count=1, offset=80)[0])
+    if len(data) != 84 + 50 * n:
+        return None
+    rec = np.frombuffer(data, dtype=np.dtype([('f', '<f4', (4, 3)),
+                                              ('spare', '<u2')]),
+                        count=n, offset=84)
+    return rec['f'][:, 1:].astype(np.float64)
+
+
+def _stl_ascii(path, data):
+    """The corners of an ASCII STL's facets, ``(n, 3, 3)`` float64."""
+    import re
+    text = data.decode('latin-1')
+    found = re.findall(r'(?i)(?<![a-z])vertex\s+(\S+)\s+(\S+)\s+(\S+)', text)
+    # the corners between each loop's start and its end, so that a loop
+    # of two corners or of four is caught and not read as triangles
+    loops = [len(re.findall(r'(?i)(?<![a-z])vertex(?![a-z])', body))
+             for body in re.findall(r'(?is)outer\s+loop(.*?)endloop', text)]
+    if not found and not loops:
+        raise ValueError('%s: no facets' % path)
+    if 3 * len(loops) != len(found) or set(loops) != {3}:
+        raise ValueError('%s: a facet that is not a triangle, or one cut '
+                         'short (%d corners in %d loops)'
+                         % (path, len(found), len(loops)))
+    try:
+        return np.array(found, dtype=np.float64).reshape(-1, 3, 3)
+    except ValueError:
+        raise ValueError('%s: a coordinate that is not a number' % path)
+
+
+def _split_at_low_corners(v, t, reach):
+    """Triangles no higher than ``reach`` over their longest edge taken
+    out of a surface without opening it.
+
+    Such a triangle has a corner on (or within ``reach`` of) the edge
+    its other two corners make. It has no area to speak of, but the
+    triangle on the other side of that edge does not know of the corner
+    in the middle of it, and with the flat one merely dropped the
+    surface would be open along the edge. So every other triangle on
+    the edge is cut in two at that corner, and the flat one, whose
+    halves are then lines, goes. Returns the new triangles.
+    """
+    nv = len(v)
+    for _ in range(200):
+        tv = v[t]
+        side = np.stack([np.linalg.norm(tv[:, (k + 2) % 3] - tv[:, (k + 1) % 3],
+                                        axis=1) for k in range(3)], axis=1)
+        k = np.argmax(side, axis=1)
+        rows = np.arange(len(t))
+        twice = np.linalg.norm(np.cross(tv[:, 1] - tv[:, 0],
+                                        tv[:, 2] - tv[:, 0]), axis=1)
+        low = np.flatnonzero(twice <= reach * side[rows, k])
+        if len(low) == 0:
+            break
+        a, b = t[:, [1, 2, 0]], t[:, [2, 0, 1]]
+        key = np.minimum(a, b) * np.int64(nv) + np.maximum(a, b)   # (nt, 3)
+        # one corner an edge, and one cut a triangle, this time round
+        edge, first = np.unique(key[low, k[low]], return_index=True)
+        corner = t[low, k[low]][first]
+        pos = np.minimum(np.searchsorted(edge, key), len(edge) - 1)
+        hit = edge[pos] == key
+        if hit.sum(axis=1).max() > 1:
+            lowest = np.where(hit, pos, len(edge)).min(axis=1)
+            keep = np.ones(len(edge), dtype=bool)
+            keep[pos[hit & (pos != lowest[:, None])]] = False
+            edge, corner = edge[keep], corner[keep]
+            pos = np.minimum(np.searchsorted(edge, key), len(edge) - 1)
+            hit = edge[pos] == key
+        tri, loc = np.nonzero(hit)
+        m = corner[pos[tri, loc]]
+        p, q, r = t[tri, loc], t[tri, (loc + 1) % 3], t[tri, (loc + 2) % 3]
+        rest = np.ones(len(t), dtype=bool)
+        rest[tri] = False
+        t = np.concatenate([t[rest], np.stack([p, q, m], axis=1),
+                            np.stack([p, m, r], axis=1)])
+        t = t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2])
+              & (t[:, 2] != t[:, 0])]
+    return t
+
+
+def read_stl(path, scale=1.0, tol=1e-6):
+    """Read an STL file, binary or ASCII, as one surface.
+
+    An STL file lists its triangles one by one, each with its own three
+    corners, and says nothing of which triangles share a corner; the
+    corners that coincide are made one vertex here, as :func:`weld` does
+    it. Corners closer than ``tol`` times the size of the whole are
+    merged. The default, a millionth, is above what the single precision
+    of a binary file resolves on a part that sits near its origin, and
+    far below any edge a mesh can use; give ``tol=0`` to merge only
+    corners that are the same to the last bit. A facet that has two
+    corners in one point is
+    dropped (it has no area, and its neighbours meet without it), and a
+    facet the file has twice is kept once. A facet with a corner on the
+    line between its other two (or within the tolerance of it) is taken
+    out as well, and the triangles on the other side of that line are
+    cut in two at the corner, so that the surface stays in one piece
+    there: CAD programs write such facets where a corner of one face
+    lies along the edge of the next.
+
+    An STL file names no unit: ``scale`` is what one of its units is in
+    metres, ``1e-3`` for a file in millimetres. The tolerance is
+    relative, so it does not depend on it.
+
+    Vertices are numbered in the order the file first names them and
+    triangles are in the file's order. The orientation is the file's
+    order of corners (its normal vectors are not read): call
+    :meth:`TriMesh.orient`.
+
+    Whether the surface is fit to solve on is another matter. A mesher's
+    STL is a mesh. A CAD program's is a tessellation made to be looked
+    at or printed: long thin triangles, as large as the flatness of the
+    part lets them be, and now and then with a corner of one in the
+    middle of an edge of the next, which joins nothing and leaves the
+    surface open there. :meth:`TriMesh.edge_lengths`,
+    :meth:`TriMesh.quality` and :meth:`TriMesh.components` say which of
+    the two a file is.
+    """
+    with open(path, 'rb') as fh:
+        data = fh.read()
+    tv = _stl_binary(data)
+    if tv is None:
+        # not binary by its length: text, if it begins as an ASCII file
+        # does (a binary file's heading may begin with "solid" too)
+        head = data[:4096].lstrip(b'\xef\xbb\xbf \t\r\n').lower()
+        if head.startswith(b'solid') and (b'facet' in head
+                                          or b'endsolid' in head):
+            tv = _stl_ascii(path, data)
+        elif len(data) >= 84:
+            n = int(np.frombuffer(data, dtype='<u4', count=1, offset=80)[0])
+            raise ValueError(
+                '%s: not an STL file, or a binary one cut short or padded '
+                '(%d bytes; its count of %d facets needs %d)'
+                % (path, len(data), n, 84 + 50 * n))
+        else:
+            raise ValueError('%s: not an STL file' % path)
+    if len(tv) == 0:
+        raise ValueError('%s: no facets' % path)
+    if not np.all(np.isfinite(tv)):
+        raise ValueError('%s: a coordinate that is not finite' % path)
+    v = tv.reshape(-1, 3) * float(scale) + 0.0           # and -0 becomes 0
+    # the corners that are the same to the last bit first, which leaves
+    # the search for near ones a sixth of the points
+    uniq, first, inv = np.unique(v, axis=0, return_index=True,
+                                 return_inverse=True)
+    order = np.argsort(first)                # in the order the file has them
+    rank = np.empty(len(order), dtype=np.int64)
+    rank[order] = np.arange(len(order))
+    v, t = uniq[order], rank[inv.ravel()].reshape(-1, 3)
+    reach = max(tol, 0.0) * np.ptp(v, axis=0).max()
+    if reach > 0.0:
+        keep, new = _coincident(v, reach)
+        v, t = v[keep], new[t]
+    t = t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 2] != t[:, 0])]
+    if len(t) == 0:
+        raise ValueError('%s: no facet with an area' % path)
+    once = np.unique(np.sort(t, axis=1), axis=0, return_index=True)[1]
+    t = _split_at_low_corners(v, t[np.sort(once)], reach)
+    if len(t) == 0:
+        raise ValueError('%s: no facet with an area' % path)
+    once = np.unique(np.sort(t, axis=1), axis=0, return_index=True)[1]
+    t = t[np.sort(once)]
+    used = np.unique(t)                      # a dropped facet's own corner
+    renum = -np.ones(len(v), dtype=np.int64)
+    renum[used] = np.arange(len(used))
+    v, t = v[used], renum[t]
+    flat = np.linalg.norm(np.cross(v[t[:, 1]] - v[t[:, 0]],
+                                   v[t[:, 2]] - v[t[:, 0]]), axis=1) <= 0.0
+    if flat.any():
+        raise ValueError('%s: %d facet(s) without area that could not be '
+                         'taken out' % (path, int(flat.sum())))
+    return TriMesh(v, t)
 
 
 # ---------------------------------------------------------------------------

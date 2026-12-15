@@ -31,6 +31,12 @@ Gates
    under three waves. Measured 2026-12-14: 0.22, 0.04 and 0.05 dB on
    the plate (382 triangles for the structured mesh's 300), 0.02, 0.03
    and 0.00 on the box (1060 for 832).
+6. STL as Gmsh writes it (``surfmesh.read_stl``; its own gates are in
+   ``validate_stl_import.py``): one mesh of the sphere saved as
+   ``.msh``, as ASCII STL and as binary STL. Both STL files give the
+   ``.msh`` file's triangles, corner for corner and in its order, the
+   ASCII one to the last digit Gmsh prints and the binary one to single
+   precision, with as many vertices and no edge left open.
 """
 import os
 import shutil
@@ -247,6 +253,36 @@ for name, geo, ref, want, top in (
     apart = np.abs(backscatter(rwg) - backscatter(tm.RWG(ref)))
     check("... and the structured mesh's backscatter", apart.max() < 0.4,
           '%.2f, %.2f and %.2f dB' % tuple(apart))
+
+# ---- 6: STL as Gmsh writes it -------------------------------------------------
+work = tempfile.mkdtemp(prefix='glint_stl_')
+try:
+    geo = os.path.join(work, 'sphere.geo')
+    with open(geo, 'w') as fh:
+        fh.write(GEO + 'Mesh 2;\nMesh.MshFileVersion = 2.2;\n'
+                 'Save "sphere.msh";\nMesh.Binary = 0;\nSave "ascii.stl";\n'
+                 'Mesh.Binary = 1;\nSave "binary.stl";\n')
+    run = subprocess.run(['gmsh', '-nt', '1', geo, '-'], cwd=work,
+                         capture_output=True, text=True)
+    made = all(os.path.exists(os.path.join(work, f))
+               for f in ('sphere.msh', 'ascii.stl', 'binary.stl'))
+    check('gmsh writes the sphere as .msh and as STL, twice',
+          run.returncode == 0 and made)
+    if made:
+        ref = tm.read_msh(os.path.join(work, 'sphere.msh'))
+        for name, gate in (('ascii', 1e-15), ('binary', 1e-7)):
+            with open(os.path.join(work, name + '.stl'), 'rb') as fh:
+                text = fh.read(5) == b'solid'
+            got = tm.read_stl(os.path.join(work, name + '.stl'))
+            err = (np.abs(got.v[got.t] - ref.v[ref.t]).max()
+                   if got.nt == ref.nt else np.inf)
+            check("Gmsh's %s STL: the .msh file's triangles" % name,
+                  text == (name == 'ascii') and err <= gate
+                  and got.nv == ref.nv and got.is_closed(),
+                  '%d triangles, %d vertices, off by %.1e'
+                  % (got.nt, got.nv, err))
+finally:
+    shutil.rmtree(work, ignore_errors=True)
 
 if fails:
     print('FAIL: %d check(s): %s' % (len(fails), '; '.join(fails)))
